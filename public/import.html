@@ -18,6 +18,7 @@
   <div class="ol-mlogo" style="display:flex"><img src="logo.png" alt="OctoCert" onerror="this.remove()"><b>OctoCert</b></div>
   <h2>Μεταφορά δεδομένων</h2>
   <label class="ol-f">Αρχείο αντιγράφου<input name="f" type="file" accept=".json,application/json"></label>
+  <label class="ol-f">ή επικόλληση κειμένου<textarea name="t" rows="6" spellcheck="false" style="width:100%;box-sizing:border-box;padding:10px;border:1px solid #D6D6DA;border-radius:10px;font:12px monospace;resize:vertical"></textarea></label>
   <div data-msg="1" role="status" aria-live="polite" class="ol-msg"></div>
   <button type="submit" class="ol-go" id="go">Μεταφορά στη βάση</button>
 </form></div></div>
@@ -31,13 +32,13 @@
   var msg = function (t, ok) { var e = document.querySelector('[data-msg]'); e.textContent = t || ''; e.style.color = ok ? '#2F5E3A' : '#8A1F1B'; };
   var sb = window.supabase.createClient(CFG.url, CFG.anon, { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'octo_auth' } });
   sb.auth.getSession().then(function (r) { if (!r.data || !r.data.session) location.replace('index.html?next=Settings.dc.html'); });
-  f.f.addEventListener('change', function () { ask = false; go.textContent = 'Μεταφορά στη βάση'; msg(''); });
+  var reset = function () { ask = false; go.textContent = 'Μεταφορά στη βάση'; msg(''); }; f.f.addEventListener('change', reset); f.t.addEventListener('input', reset);
   f.addEventListener('submit', function (e) {
-    e.preventDefault(); var file = f.f.files[0]; if (!file) { msg('Διάλεξε το αρχείο αντιγράφου.'); return; }
+    e.preventDefault(); var file = f.f.files[0], pasted = String(f.t.value || '').trim(); if (!file && !pasted) { msg('Διάλεξε το αρχείο ή επικόλλησε το κείμενο του αντιγράφου.'); return; }
     go.disabled = true;
-    file.text().then(function (t) {
-      var g; try { g = JSON.parse(t); } catch (x) { throw new Error('Το αρχείο δεν είναι αντίγραφο της πλατφόρμας.'); }
-      if (!g || typeof g !== 'object' || Array.isArray(g)) throw new Error('Το αρχείο δεν είναι αντίγραφο της πλατφόρμας.');
+    (file ? file.text() : Promise.resolve(pasted)).then(function (t) {
+      var g; try { g = JSON.parse(t); } catch (x) { throw new Error('Δεν είναι αντίγραφο της πλατφόρμας.'); }
+      if (!g || typeof g !== 'object' || Array.isArray(g)) throw new Error('Δεν είναι αντίγραφο της πλατφόρμας.');
       var keys = Object.keys(g).filter(function (k) { return !LOCAL[k]; });
       return sb.from('kv').select('key', { count: 'exact', head: true }).then(function (c) {
         if (c.error) throw new Error('Δεν υπάρχει πρόσβαση στη βάση.');
