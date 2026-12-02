@@ -31,7 +31,7 @@
   var LOCAL = { me: 1, loggedOut: 1, idleOut: 1 };
   var msg = function (t, ok) { var e = document.querySelector('[data-msg]'); e.textContent = t || ''; e.style.color = ok ? '#2F5E3A' : '#8A1F1B'; };
   var sb = window.supabase.createClient(CFG.url, CFG.anon, { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'octo_auth' } });
-  sb.auth.getSession().then(function (r) { if (!r.data || !r.data.session) location.replace('index.html?next=Settings.dc.html'); });
+  sb.auth.getSession().then(function (r) { if (!r.data || !r.data.session) location.replace('index.html?next=import.html'); });
   var reset = function () { ask = false; go.textContent = 'Μεταφορά στη βάση'; msg(''); }; f.f.addEventListener('change', reset); f.t.addEventListener('input', reset);
   f.addEventListener('submit', function (e) {
     e.preventDefault(); var file = f.f.files[0], pasted = String(f.t.value || '').trim(); if (!file && !pasted) { msg('Διάλεξε το αρχείο ή επικόλλησε το κείμενο του αντιγράφου.'); return; }
