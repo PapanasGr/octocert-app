@@ -49,6 +49,34 @@
     };
     return next().then(function () { try { localStorage.removeItem('octo_kv_cache'); } catch (x) {} go.disabled = false; msg('Μεταφέρθηκαν ' + done + ' αρχεία και ' + (jobs.length - nf) + ' καταχωρίσεις.', true); return null; });
   };
+  // ---------- Εκπαιδευτικό υλικό σε πακέτα (επικόλληση ένα-ένα)
+  var EDU = { got: {}, parts: 0, pieces: {}, up: 0, busy: Promise.resolve() };
+  var eduStatus = function (extra, bad) { var got = Object.keys(EDU.got).map(Number).sort(function (a, b) { return a - b; }); var left = []; for (var i = 1; i <= EDU.parts; i++) if (!EDU.got[i]) left.push(i);
+    msg((extra ? extra + ' ' : '') + (EDU.parts ? (left.length ? 'Πέρασαν ' + got.length + ' από ' + EDU.parts + ' πακέτα. Επόμενο: ' + left[0] + '.' : 'Ολοκληρώθηκε: πέρασαν και τα ' + EDU.parts + ' πακέτα (' + EDU.up + ' αρχεία).') : ''), !bad); };
+  var eduPart = function (g) {
+    if (EDU.parts && g.parts !== EDU.parts) { EDU = { got: {}, parts: 0, pieces: {}, up: 0, busy: Promise.resolve() }; }
+    EDU.parts = g.parts; if (EDU.got[g.part]) { eduStatus('Το πακέτο ' + g.part + ' έχει ήδη περάσει.'); return Promise.resolve(); }
+    var jobs = [];
+    if (g.meta) jobs.push(function () { return sb.from('kv').upsert({ key: '__idb:octo_edu/meta/db', value: g.meta }); });
+    Object.keys(g.ls || {}).forEach(function (k) { jobs.push(function () { return sb.from('kv').upsert({ key: '__ls:' + k, value: String(g.ls[k]) }); }); });
+    (g.files || []).forEach(function (fl) {
+      var pc = EDU.pieces[fl.id] = EDU.pieces[fl.id] || { n: fl.cn, type: fl.type, b: {} }; pc.b[fl.ci] = fl.b;
+      if (Object.keys(pc.b).length === pc.n) jobs.push(function () {
+        var parts = []; for (var i = 0; i < pc.n; i++) parts.push(b2blob(pc.b[i], pc.type));
+        var blob = new Blob(parts, { type: pc.type || 'application/octet-stream' }), path = 'octo_edu/files/' + encodeURIComponent(fl.id);
+        return sb.storage.from('files').upload(path, blob, { upsert: true, contentType: blob.type }).then(function (r) { if (r.error) throw new Error('upload'); delete EDU.pieces[fl.id]; EDU.up++;
+          return sb.from('kv').upsert({ key: '__idb:octo_edu/files/' + fl.id, value: { __blob: 1, type: blob.type, size: blob.size } }); });
+      });
+    });
+    var k = 0, run = function () { if (k >= jobs.length) return Promise.resolve(); var j = jobs[k++]; msg('Πακέτο ' + g.part + ': ' + k + ' από ' + jobs.length + '…', true); return j().then(function (r) { if (r && r.error) throw r.error; return run(); }); };
+    return run().then(function () { EDU.got[g.part] = 1; try { localStorage.removeItem('octo_kv_cache'); } catch (x) {} eduStatus(''); }, function () { eduStatus('Το πακέτο ' + g.part + ' δεν πέρασε. Αντέγραψέ το ξανά και επικόλλησε.', true); });
+  };
+  f.t.addEventListener('paste', function (e) {
+    var t = ''; try { t = e.clipboardData.getData('text/plain') || ''; } catch (x) {}
+    if (t.indexOf('{"__octoEdu"') !== 0) return;          // άλλο κείμενο: κανονική επικόλληση
+    e.preventDefault(); var g; try { g = JSON.parse(t); } catch (x) { msg('Το πακέτο δεν αντιγράφηκε ολόκληρο. Αντέγραψέ το ξανά.'); return; }
+    go.disabled = true; EDU.busy = EDU.busy.then(function () { return eduPart(g); }).then(function () { go.disabled = false; });
+  });
   f.addEventListener('submit', function (e) {
     e.preventDefault(); var file = f.f.files[0], pasted = String(f.t.value || '').trim(); if (!file && !pasted) { msg('Διάλεξε το αρχείο ή επικόλλησε το κείμενο του αντιγράφου.'); return; }
     go.disabled = true;
