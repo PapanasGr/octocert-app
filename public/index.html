@@ -42,7 +42,7 @@
   document.getElementById('yr').textContent = new Date().getFullYear();
   var CFG = window.OCTO_CFG || {}, ov = document.getElementById('octo-login'), f = ov.querySelector('form'), go = document.getElementById('go');
   var Q = new URLSearchParams(location.search), H = location.hash || '';
-  var next = Q.get('next') || 'Main.dc.html'; if (!/^([A-Za-z]+\.dc\.html(#[\w=.-]*)?|import\.html)$/.test(next)) next = 'Main.dc.html';
+  var next = Q.get('next') || 'Main.dc.html'; if (!/^([A-Za-z]+\.dc\.html(#[\w=.-]*)?|import\.html(#edu)?)$/.test(next)) next = 'Main.dc.html';
   var msg = function (t, ok) { var e = ov.querySelector('[data-msg]'); e.textContent = t || ''; e.style.color = ok ? '#2F5E3A' : '#8A1F1B'; };
   var busy = function (b) { go.disabled = !!b; };
   if (!window.supabase || !CFG.url) { msg('Η πλατφόρμα δεν έχει ρυθμιστεί.'); busy(true); return; }

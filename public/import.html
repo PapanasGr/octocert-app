@@ -31,7 +31,7 @@
   var LOCAL = { me: 1, loggedOut: 1, idleOut: 1 };
   var msg = function (t, ok) { var e = document.querySelector('[data-msg]'); e.textContent = t || ''; e.style.color = ok ? '#2F5E3A' : '#8A1F1B'; };
   var sb = window.supabase.createClient(CFG.url, CFG.anon, { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'octo_auth' } });
-  sb.auth.getSession().then(function (r) { if (!r.data || !r.data.session) location.replace('index.html?next=import.html'); });
+  sb.auth.getSession().then(function (r) { if (!r.data || !r.data.session) location.replace('index.html?next=' + encodeURIComponent('import.html' + location.hash)); });
   var reset = function () { ask = false; go.textContent = 'Μεταφορά στη βάση'; msg(''); }; f.f.addEventListener('change', reset); f.t.addEventListener('input', reset);
   var b2blob = function (b, type) { var bin = atob(b), u = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Blob([u], { type: type || 'application/octet-stream' }); };
   var importFiles = function (g) {
@@ -77,6 +77,44 @@
     e.preventDefault(); var g; try { g = JSON.parse(t); } catch (x) { msg('Το πακέτο δεν αντιγράφηκε ολόκληρο. Αντέγραψέ το ξανά.'); return; }
     go.disabled = true; EDU.busy = EDU.busy.then(function () { return eduPart(g); }).then(function () { go.disabled = false; });
   });
+  // ---------- Εκπαιδευτικό υλικό απευθείας από την πλατφόρμα (η πλατφόρμα ανοίγει αυτή τη σελίδα· ένα αρχείο τη φορά)
+  if (location.hash === '#edu') (function () {
+    var src = window.opener, man = null, wait = {};
+    f.style.display = 'none';
+    var box = document.createElement('div'); box.style.cssText = 'display:flex;flex-direction:column;gap:14px';
+    box.innerHTML = '<div class="ol-mlogo" style="display:flex"><img src="logo.png" alt="OctoCert" onerror="this.remove()"><b>OctoCert</b></div><h2>Μεταφορά Εκπαιδευτικού υλικού</h2><div id="eb-info" style="font-size:14px;font-weight:600"></div><div style="height:10px;border-radius:6px;background:#E4E6EC;overflow:hidden"><div id="eb-bar" style="height:100%;width:0;background:#45597E;transition:width .2s"></div></div><div id="eb-msg" role="status" aria-live="polite" class="ol-msg" style="color:#2F5E3A"></div><button type="button" class="ol-go" id="eb-go" disabled>Έναρξη μεταφοράς</button>';
+    f.parentNode.appendChild(box);
+    var info = box.querySelector('#eb-info'), bar = box.querySelector('#eb-bar'), m = box.querySelector('#eb-msg'), bt = box.querySelector('#eb-go');
+    var say = function (t, bad) { m.textContent = t; m.style.color = bad ? '#8A1F1B' : '#2F5E3A'; };
+    if (!src) { say('Άνοιξε αυτή τη σελίδα από την πλατφόρμα («Μεταφορά στο online»).', true); return; }
+    window.addEventListener('message', function (e) {
+      if (e.source !== src) return; var d = e.data; if (!d || !d.octoEdu) return;
+      if (d.octoEdu === 'manifest') { man = d; var by = (d.files || []).reduce(function (a, x) { return a + (x.size || 0); }, 0), items = d.meta && d.meta.items ? Object.keys(d.meta.items).length : 0;
+        info.textContent = items + ' υλικά · ' + d.files.length + ' αρχεία · ' + (by / 1048576).toFixed(1).replace('.', ',') + ' MB'; bt.disabled = false; say(''); }
+      if (d.octoEdu === 'file' && wait[d.id]) { var w = wait[d.id]; delete wait[d.id]; w(d.blob); }
+    });
+    var ask = function () { try { src.postMessage({ octoEdu: 'ready' }, '*'); } catch (x) {} };
+    sb.auth.getSession().then(function (r) { if (r.data && r.data.session) { say('Σύνδεση με την πλατφόρμα…'); ask(); var n = 0, t = setInterval(function () { if (man || ++n > 20) { clearInterval(t); if (!man) say('Η πλατφόρμα δεν απάντησε. Κλείσε αυτή την καρτέλα και πάτα ξανά «Μεταφορά στο online».', true); return; } ask(); }, 1000); } });
+    var getFile = function (id) { return new Promise(function (res, rej) { wait[id] = res; try { src.postMessage({ octoEdu: 'get', id: id }, '*'); } catch (x) { delete wait[id]; rej(x); } setTimeout(function () { if (wait[id]) { delete wait[id]; rej(new Error('timeout')); } }, 60000); }); };
+    bt.addEventListener('click', function () {
+      if (!man) return; bt.disabled = true; var fs = man.files || [], i = 0, done = 0, by = 0, tot = fs.reduce(function (a, x) { return a + (x.size || 0); }, 0) || 1;
+      var next = function () {
+        if (i >= fs.length) return Promise.resolve();
+        var x = fs[i++]; say('Αρχείο ' + i + ' από ' + fs.length + '…');
+        return sb.from('kv').select('key').eq('key', '__idb:octo_edu/files/' + x.id).maybeSingle().then(function (have) {
+          if (have.data) { done++; by += x.size || 0; bar.style.width = Math.round(by / tot * 100) + '%'; return next(); }
+          return getFile(x.id).then(function (blob) { if (!blob) throw new Error('missing'); return sb.storage.from('files').upload('octo_edu/files/' + encodeURIComponent(x.id), blob, { upsert: true, contentType: blob.type || x.type || 'application/octet-stream' }).then(function (r) { if (r.error) throw r.error;
+            return sb.from('kv').upsert({ key: '__idb:octo_edu/files/' + x.id, value: { __blob: 1, type: blob.type || x.type || '', size: blob.size } }); }).then(function (r) { if (r && r.error) throw r.error; done++; by += x.size || 0; bar.style.width = Math.round(by / tot * 100) + '%'; return next(); }); });
+        });
+      };
+      next().then(function () {
+        var jobs = [sb.from('kv').upsert({ key: '__idb:octo_edu/meta/db', value: man.meta || { items: {}, cats: [], secs: {} } })];
+        Object.keys(man.ls || {}).forEach(function (k) { jobs.push(sb.from('kv').upsert({ key: '__ls:' + k, value: String(man.ls[k]) })); });
+        return Promise.all(jobs).then(function (rs) { rs.forEach(function (r) { if (r.error) throw r.error; }); });
+      }).then(function () { try { localStorage.removeItem('octo_kv_cache'); } catch (x) {} bar.style.width = '100%'; say('Ολοκληρώθηκε: πέρασαν ' + done + ' αρχεία και όλα τα υλικά.'); bt.textContent = 'Ολοκληρώθηκε'; },
+        function (er) { console.error(er); bt.disabled = false; bt.textContent = 'Συνέχεια μεταφοράς'; say('Η μεταφορά σταμάτησε στο αρχείο ' + i + '. Πάτα «Συνέχεια μεταφοράς»· όσα πέρασαν δεν ξαναστέλνονται.', true); });
+    });
+  })();
   f.addEventListener('submit', function (e) {
     e.preventDefault(); var file = f.f.files[0], pasted = String(f.t.value || '').trim(); if (!file && !pasted) { msg('Διάλεξε το αρχείο ή επικόλλησε το κείμενο του αντιγράφου.'); return; }
     go.disabled = true;
