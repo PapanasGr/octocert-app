@@ -8,7 +8,13 @@
   var CFG = window.OCTO_CFG || {}, BOARD = document.currentScript.getAttribute('data-board');
   var LS = window.localStorage, setI = Storage.prototype.setItem, getI = Storage.prototype.getItem;
   var LOCAL = { me: 1, loggedOut: 1, idleOut: 1 };            // ανά χρήστη/συσκευή: δεν μοιράζονται
-  var wait = function (t) { var w = document.getElementById('octo-wait'); if (w) w.textContent = t; };
+  var wait = function (t) { var w = document.getElementById('octo-wait'); if (!w) return; var x = w.querySelector('.ow-txt'); if (x) x.textContent = t; else w.textContent = t; if (/απέτυχε|ρυθμιστεί/.test(t)) { var r = w.querySelector('.ow-ring'); if (r) r.style.animation = 'none'; } };
+  var reveal = function () {   // το εικονίδιο φόρτωσης φεύγει μόλις η καρτέλα έχει σχεδιαστεί
+    var t0 = Date.now(), done = false, hide = function () { if (done) return; done = true; var w = document.getElementById('octo-wait'); if (!w) return; w.classList.add('out'); setTimeout(function () { w.remove(); }, 260); };
+    var ok = function () { var r = document.getElementById('dc-root'); if (!r) return false; var m = r.querySelector('main') || r; return (m.innerText || '').replace(/\s+/g, '').length > 40 && !/\{\{/.test((m.innerText || '').slice(0, 400)); };
+    var tick = function () { if (done) return; if (ok() || Date.now() - t0 > 20000) { requestAnimationFrame(function () { requestAnimationFrame(hide); }); return; } setTimeout(tick, 80); };
+    (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(function () { setTimeout(tick, 60); });
+  };
   var toLogin = function (why) { location.replace('index.html?next=' + encodeURIComponent(BOARD) + (why ? '&why=' + why : '')); };
   if (!window.supabase || !CFG.url) { wait('Η πλατφόρμα δεν έχει ρυθμιστεί.'); return; }
   var sb = window.supabase.createClient(CFG.url, CFG.anon, { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'octo_auth' } });
@@ -121,17 +127,21 @@
 
   // ---------- εκκίνηση
   var readyOk; READY = new Promise(function (r) { readyOk = r; });
-  wait('Σύνδεση…');
+  wait('Φόρτωση…');
   sb.auth.getSession().then(function (r) {
     SES = r.data && r.data.session; if (!SES) return toLogin();
     sb.auth.onAuthStateChange(function (ev, s) { if (s) SES = s; if (ev === 'SIGNED_OUT') toLogin('out'); });
-    return sb.from('profiles').select('name,role,office,active').eq('id', SES.user.id).maybeSingle().then(function (p) {
-      if (p.error) throw p.error; if (!p.data || !p.data.active) { return sb.auth.signOut().then(function () { toLogin('noaccess'); }); }
+    var pq = sb.from('profiles').select('name,role,office,active').eq('id', SES.user.id).maybeSingle();
+    var kq = sb.rpc('octo_data_key', { v: CFG.ver });
+    return Promise.all([pq, kq, loadKV()]).then(function (res) {   // παράλληλα: λιγότερη αναμονή σε κάθε αλλαγή σελίδας
+      var p = res[0], k = res[1];
+      if (p.error) throw p.error; if (!p.data || !p.data.active) { return sb.auth.signOut().then(function () { toLogin('noaccess'); return null; }); }
       ME = p.data;
-      return sb.rpc('octo_data_key', { v: CFG.ver }).then(function (k) {
-        if (k.error || !k.data) throw (k.error || new Error('no key'));
-        return crypto.subtle.importKey('raw', b64d(k.data), 'AES-GCM', false, ['decrypt']);
-      }).then(function (key) { KEY = key; wait('Φόρτωση δεδομένων…'); return loadKV(); }).then(function () {
+      if (k.error || !k.data) throw (k.error || new Error('no key'));
+      return crypto.subtle.importKey('raw', b64d(k.data), 'AES-GCM', false, ['decrypt']).then(function (key) { KEY = key; return true; });
+    }).then(function (go) {
+      if (!go) return;
+      return Promise.resolve().then(function () {
         G.me = ME.name; delete G.loggedOut; delete G.idleOut;
         Object.keys(LSYNC).forEach(function (k) { var v = X['__ls:' + k]; if (typeof v === 'string') { try { setI.call(LS, k, v); } catch (e) {} } });
         readyOk();
@@ -146,10 +156,10 @@
           var B = JSON.parse(txt(bb)), ids = Object.keys(B.imgs || {});
           return Promise.all(ids.map(function (id) { return getEnc(B.imgs[id][0]).then(function (ab) { return [id, URL.createObjectURL(new Blob([ab], { type: B.imgs[id][1] }))]; }); })).then(function (pairs) {
             var body = B.body; pairs.forEach(function (p) { body = body.split('/_blob/' + p[0]).join(p[1]); });
-            var w = document.getElementById('octo-wait'); if (w) w.remove();
             PAGE = '<!doctype html><html lang="el"><head><meta charset="utf-8"></head><body>' + body + '</body></html>';
             document.body.insertAdjacentHTML('afterbegin', body);
             var sc = document.createElement('script'); sc.src = 'support.js'; document.body.appendChild(sc);
+            reveal();
           });
         });
       });
