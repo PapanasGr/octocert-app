@@ -29,15 +29,16 @@
 
   // ---------- καταχωρίσεις (kv)
   var SNAP = {}, G = {}, pend = {}, tmr = null, lastAt = '';
-  var rows2g = function (rows) { rows.forEach(function (r) { if (LOCAL[r.key]) return; if (r.value === null) delete G[r.key]; else G[r.key] = r.value; SNAP[r.key] = JSON.stringify(r.value); if (r.updated_at > lastAt) lastAt = r.updated_at; }); };
+  var X = {}, SNAPX = {}, isX = function (k) { return k.slice(0, 2) === '__'; };   // __ls:… και __idb:… : αποθήκες εκτός registry
+  var rows2g = function (rows) { rows.forEach(function (r) { if (LOCAL[r.key]) return; if (isX(r.key)) { if (r.value === null) delete X[r.key]; else X[r.key] = r.value; SNAPX[r.key] = JSON.stringify(r.value); if (r.updated_at > lastAt) lastAt = r.updated_at; return; } if (r.value === null) delete G[r.key]; else G[r.key] = r.value; SNAP[r.key] = JSON.stringify(r.value); if (r.updated_at > lastAt) lastAt = r.updated_at; }); };
   var writeLocal = function () { try { setI.call(LS, 'octo_registry', JSON.stringify(G)); } catch (e) {} try { window.__octoRegistry = G; if (window.top !== window) window.top.__octoRegistry = G; } catch (e) {} };
   var loadKV = function () {
     var cache = null; try { cache = JSON.parse(getI.call(LS, 'octo_kv_cache') || 'null'); } catch (e) {}
     var q = sb.from('kv').select('key,value,updated_at');
-    if (cache && cache.uid === SES.user.id && cache.at) { G = cache.g || {}; lastAt = cache.at; Object.keys(G).forEach(function (k) { SNAP[k] = JSON.stringify(G[k]); }); q = q.gt('updated_at', cache.at); }
+    if (cache && cache.uid === SES.user.id && cache.at) { G = cache.g || {}; X = cache.x || {}; lastAt = cache.at; Object.keys(G).forEach(function (k) { SNAP[k] = JSON.stringify(G[k]); }); Object.keys(X).forEach(function (k) { SNAPX[k] = JSON.stringify(X[k]); }); q = q.gt('updated_at', cache.at); }
     return q.then(function (r) { if (r.error) throw r.error; rows2g(r.data || []); });
   };
-  var saveCache = function () { try { setI.call(LS, 'octo_kv_cache', JSON.stringify({ uid: SES.user.id, at: lastAt, g: G })); } catch (e) {} };
+  var saveCache = function () { try { setI.call(LS, 'octo_kv_cache', JSON.stringify({ uid: SES.user.id, at: lastAt, g: G, x: X })); } catch (e) {} };
   var push = function (keepalive) {
     if (tmr) { clearTimeout(tmr); tmr = null; }
     var ks = Object.keys(pend); if (!ks.length) return; var rows = ks.map(function (k) { return { key: k, value: pend[k] === undefined ? null : pend[k] }; }); pend = {};
@@ -53,16 +54,57 @@
     G = g; if (Object.keys(pend).length && !tmr) tmr = setTimeout(function () { push(); }, 400);
   };
   var flushNow = function () { if (Object.keys(pend).length) push(true); };
-  Storage.prototype.setItem = function (k, v) { setI.call(this, k, v); if (this === LS && k === 'octo_registry' && SES) onRegWrite(v); };
+  var setX = function (k, v) { var s = JSON.stringify(v === undefined ? null : v); if (SNAPX[k] === s) return; SNAPX[k] = s; if (v === undefined) delete X[k]; else X[k] = v; pend[k] = v; if (!tmr) tmr = setTimeout(function () { push(); }, 400); };
+  var LSYNC = { octo_edu_idx: 1, octo_edu_seen: 1 };   // κοινά για όλους, όχι μόνο στον browser
+  Storage.prototype.setItem = function (k, v) { setI.call(this, k, v); if (this === LS && SES) { if (k === 'octo_registry') onRegWrite(v); else if (LSYNC[k]) setX('__ls:' + k, String(v)); } };
   window.addEventListener('pagehide', flushNow); document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') flushNow(); });
   var live = function () {
     sb.channel('octo-kv').on('postgres_changes', { event: '*', schema: 'public', table: 'kv' }, function (pl) {
       var r = pl.new; if (!r || !r.key || LOCAL[r.key]) return; var s = JSON.stringify(r.value);
-      if (r.updated_at > lastAt) lastAt = r.updated_at; if (SNAP[r.key] === s || r.key in pend) return;
+      if (r.updated_at > lastAt) lastAt = r.updated_at;
+      if (isX(r.key)) { if (SNAPX[r.key] === s || r.key in pend) return; SNAPX[r.key] = s; if (r.value === null) delete X[r.key]; else X[r.key] = r.value;
+        if (r.key.indexOf('__ls:') === 0 && r.value !== null) { try { setI.call(LS, r.key.slice(5), r.value); } catch (e) {} }
+        saveCache(); try { window.dispatchEvent(new Event('octo-edu-chg')); } catch (e) {} return; }
+      if (SNAP[r.key] === s || r.key in pend) return;
       G = JSON.parse(getI.call(LS, 'octo_registry') || '{}') || {}; if (r.value === null) delete G[r.key]; else G[r.key] = r.value; SNAP[r.key] = s;
       writeLocal(); saveCache(); try { window.dispatchEvent(new CustomEvent('octo-registry')); } catch (e) {}
     }).subscribe();
   };
+
+  // ---------- αρχεία Εκπαιδευτικού υλικού και Forum: αντί για IndexedDB του browser, κοινή αποθήκη (Supabase Storage + kv)
+  var FCACHE = 'octo-files', fmem = {};
+  var fpath = function (db, st, k) { return db + '/' + st + '/' + encodeURIComponent(String(k)); };
+  var fGet = function (path) {
+    if (fmem[path]) return fmem[path];
+    var url = 'https://octo-files.local/' + path;
+    var net = function () { return sb.storage.from('files').download(path).then(function (r) { if (r.error || !r.data) return undefined; try { caches.open(FCACHE).then(function (C) { C.put(url, new Response(r.data, { headers: { 'Content-Type': r.data.type || 'application/octet-stream' } })); }); } catch (e) {} return r.data; }); };
+    fmem[path] = (window.caches ? caches.open(FCACHE).then(function (C) { return C.match(url); }).then(function (m) { return m ? m.blob() : net(); }, net) : net()).catch(function () { delete fmem[path]; return undefined; });
+    return fmem[path];
+  };
+  var fPut = function (path, blob) { fmem[path] = Promise.resolve(blob); return sb.storage.from('files').upload(path, blob, { upsert: true, contentType: blob.type || 'application/octet-stream' }).then(function (r) { if (r.error) { delete fmem[path]; throw r.error; } }); };
+  var fDel = function (path) { delete fmem[path]; try { caches.open(FCACHE).then(function (C) { C.delete('https://octo-files.local/' + path); }); } catch (e) {} return sb.storage.from('files').remove([path]).then(function () {}); };
+  var isBlob = function (v) { return v && typeof v === 'object' && typeof v.size === 'number' && typeof v.slice === 'function'; };
+  var SHIM = { octo_edu: ['meta', 'files'], octo_forum: ['ph'] };
+  var fakeDB = function (name) {
+    var stores = SHIM[name];
+    return { name: name, version: 1, objectStoreNames: { contains: function (n) { return stores.indexOf(n) !== -1; }, length: stores.length }, createObjectStore: function () { return {}; }, close: function () {},
+      transaction: function (st, mode) {
+        var ops = [], t = { oncomplete: null, onerror: null, onabort: null, error: null, mode: mode || 'readonly' };
+        var mk = function (fn) { var rq = { result: undefined, error: null, onsuccess: null, onerror: null }; ops.push(function () { return fn().then(function (v) { rq.result = v; if (rq.onsuccess) rq.onsuccess({ target: rq }); }, function (e) { rq.error = e; if (rq.onerror) rq.onerror({ target: rq }); throw e; }); }); return rq; };
+        t.objectStore = function (sn) {
+          var kvk = function (k) { return '__idb:' + name + '/' + sn + '/' + k; };
+          return {
+            get: function (k) { return mk(function () { var j = X[kvk(k)]; if (j !== undefined) return Promise.resolve(j && j.__blob ? fGet(fpath(name, sn, k)) : j); return Promise.resolve(undefined); }); },
+            put: function (v, k) { return mk(function () { if (isBlob(v)) return fPut(fpath(name, sn, k), v).then(function () { setX(kvk(k), { __blob: 1, type: v.type || '', size: v.size }); flushNow(); return k; }); setX(kvk(k), JSON.parse(JSON.stringify(v))); return Promise.resolve(k); }); },
+            delete: function (k) { return mk(function () { var j = X[kvk(k)]; setX(kvk(k), undefined); return (j && j.__blob ? fDel(fpath(name, sn, k)) : Promise.resolve()); }); }
+          };
+        };
+        setTimeout(function () { var p = Promise.resolve(); ops.forEach(function (op) { p = p.then(op); }); p.then(function () { if (t.oncomplete) t.oncomplete({ target: t }); }, function (e) { console.error(e); t.error = e; if (t.onerror) t.onerror({ target: t }); else if (t.onabort) t.onabort({ target: t }); }); }, 0);
+        return t;
+      } };
+  };
+  try { var IDBO = indexedDB.open.bind(indexedDB); indexedDB.open = function (name, ver) { if (!SHIM[name]) return IDBO(name, ver); var rq = { result: null, error: null, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null }; var go = function () { rq.result = fakeDB(name); if (rq.onsuccess) rq.onsuccess({ target: rq }); }; (READY ? READY.then(go) : setTimeout(go, 0)); return rq; }; } catch (e) {}
+  var READY = null;
 
   // ---------- στίγματα: ίδιο περιβάλλον με την κοινή αποθήκη (claude.use('db')) πάνω στον πίνακα pins
   var pinsDb = function () {
@@ -78,6 +120,7 @@
   var PDB = null; window.claude = { use: function (n) { if (n === 'downloads') return Promise.resolve(DL); if (n !== 'db') return Promise.resolve(null); PDB = PDB || pinsDb(); return Promise.resolve(PDB); } };
 
   // ---------- εκκίνηση
+  var readyOk; READY = new Promise(function (r) { readyOk = r; });
   wait('Σύνδεση…');
   sb.auth.getSession().then(function (r) {
     SES = r.data && r.data.session; if (!SES) return toLogin();
@@ -90,6 +133,8 @@
         return crypto.subtle.importKey('raw', b64d(k.data), 'AES-GCM', false, ['decrypt']);
       }).then(function (key) { KEY = key; wait('Φόρτωση δεδομένων…'); return loadKV(); }).then(function () {
         G.me = ME.name; delete G.loggedOut; delete G.idleOut;
+        Object.keys(LSYNC).forEach(function (k) { var v = X['__ls:' + k]; if (typeof v === 'string') { try { setI.call(LS, k, v); } catch (e) {} } });
+        readyOk();
         writeLocal(); saveCache(); live();
         try { setI.call(LS, 'octo_lastact', String(Date.now())); } catch (e) {}
         return getEnc('idx');
